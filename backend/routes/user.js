@@ -1,139 +1,351 @@
+// backend/routes/user.js
 const express = require('express');
 const router = express.Router();
-const { protect } = require('../middleware/auth');
-const Questionnaire = require('../models/Questionnaire');
+const User = require('../models/User');
+const Quiz = require('../models/Quiz');
 const QuizHistory = require('../models/QuizHistory');
+const { protect } = require('../middleware/auth');
 
-// @route   GET /api/user/quiz
-// @desc    Get all active quizzes grouped by questionnaire name
+// All routes require authentication
+router.use(protect);
+
+// @route   GET /api/user/quizzes
+// @desc    Get all active quizzes for users
 // @access  Private
-router.get('/quiz', protect, async (req, res) => {
+router.get('/quizzes', async (req, res) => {
   try {
-    const questionnaires = await Questionnaire.find({ status: 'active' });
+    const { category, difficulty, search } = req.query;
     
-    // Group by questionnaire name
-    const grouped = questionnaires.reduce((acc, q) => {
-      if (!acc[q.questionnaireName]) {
-        acc[q.questionnaireName] = {
-          name: q.questionnaireName,
-          category: q.category,
-          questionCount: 0,
-          totalPoints: 0
-        };
-      }
-      acc[q.questionnaireName].questionCount++;
-      acc[q.questionnaireName].totalPoints += q.points;
-      return acc;
-    }, {});
+    let query = { isActive: true };
+    
+    if (category && category !== 'all') {
+      query.category = category;
+    }
+    
+    if (difficulty && difficulty !== 'all') {
+      query.difficulty = difficulty;
+    }
+    
+    if (search) {
+      query.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } }
+      ];
+    }
+    
+    const quizzes = await Quiz.find(query)
+      .select('-questions.correctAnswer -questions.explanation')
+      .sort({ createdAt: -1 });
 
-    res.json(Object.values(grouped));
+    res.json({
+      success: true,
+      count: quizzes.length,
+      data: quizzes
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Get quizzes error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
   }
 });
 
-// @route   GET /api/user/quiz/:name
-// @desc    Get specific quiz questions
+// @route   GET /api/user/quizzes/:id
+// @desc    Get single quiz with questions (but without answers)
 // @access  Private
-router.get('/quiz/:name', protect, async (req, res) => {
+router.get('/quizzes/:id', async (req, res) => {
   try {
-    const questions = await Questionnaire.find({
-      questionnaireName: req.params.name,
-      status: 'active'
-    }).select('-correctAnswer');
+    const quiz = await Quiz.findById(req.params.id);
 
-    res.json(questions);
+    if (!quiz) {
+      return res.status(404).json({
+        success: false,
+        message: 'Quiz not found'
+      });
+    }
+
+    if (!quiz.isActive) {
+      return res.status(403).json({
+        success: false,
+        message: 'This quiz is not currently available'
+      });
+    }
+
+    // Remove correct answers and explanations from questions
+    const quizData = quiz.toObject();
+    quizData.questions = quizData.questions.map(q => ({
+      _id: q._id,
+      question: q.question,
+      questionType: q.questionType,
+      options: q.options,
+      points: q.points,
+      difficulty: q.difficulty,
+      imageUrl: q.imageUrl
+    }));
+
+    res.json({
+      success: true,
+      data: quizData
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Get quiz error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
   }
 });
 
-// @route   POST /api/user/quiz/submit
+// @route   POST /api/user/quizzes/:id/submit
 // @desc    Submit quiz answers
 // @access  Private
-router.post('/quiz/submit', protect, async (req, res) => {
+router.post('/quizzes/:id/submit', async (req, res) => {
   try {
-    const { questionnaireName, answers } = req.body;
+    const { answers, timeSpent } = req.body;
+    const quizId = req.params.id;
 
-    // Get all questions for this quiz
-    const questions = await Questionnaire.find({
-      questionnaireName,
-      status: 'active'
-    });
+    const quiz = await Quiz.findById(quizId);
 
+    if (!quiz) {
+      return res.status(404).json({
+        success: false,
+        message: 'Quiz not found'
+      });
+    }
+
+    // Calculate score
     let correctAnswers = 0;
+    let totalPoints = 0;
     let earnedPoints = 0;
-    const totalPoints = questions.reduce((sum, q) => sum + q.points, 0);
-    
-    const detailedAnswers = questions.map(q => {
-      const userAnswer = answers.find(a => a.questionId === q._id.toString());
-      const isCorrect = userAnswer && userAnswer.selectedAnswer === q.correctAnswer;
+    const detailedAnswers = [];
+
+    quiz.questions.forEach((question, index) => {
+      const userAnswer = answers[index];
+      const isCorrect = JSON.stringify(userAnswer) === JSON.stringify(question.correctAnswer);
       
       if (isCorrect) {
         correctAnswers++;
-        earnedPoints += q.points;
+        earnedPoints += question.points;
       }
+      
+      totalPoints += question.points;
 
-      return {
-        questionId: q._id,
-        question: q.question,
-        selectedAnswer: userAnswer ? userAnswer.selectedAnswer : 'Not answered',
-        correctAnswer: q.correctAnswer,
+      detailedAnswers.push({
+        questionId: question._id,
+        question: question.question,
+        userAnswer,
+        correctAnswer: question.correctAnswer,
         isCorrect,
-        points: isCorrect ? q.points : 0
-      };
+        points: isCorrect ? question.points : 0,
+        explanation: question.explanation
+      });
     });
 
-    const percentage = (correctAnswers / questions.length) * 100;
+    const percentage = Math.round((earnedPoints / totalPoints) * 100);
+    const passed = percentage >= quiz.passingScore;
 
-    const history = await QuizHistory.create({
-      user: req.user._id,
-      questionnaireName,
-      category: questions[0].category,
-      totalQuestions: questions.length,
+    // Save to quiz history
+    const quizHistory = await QuizHistory.create({
+      userId: req.user._id,
+      quizId: quiz._id,
+      answers: detailedAnswers,
+      score: earnedPoints,
+      totalQuestions: quiz.questions.length,
       correctAnswers,
-      totalPoints,
-      earnedPoints,
-      percentage: percentage.toFixed(2),
-      answers: detailedAnswers
+      percentage,
+      timeSpent,
+      passed
     });
 
-    res.status(201).json(history);
+    // Update user stats
+    const user = await User.findById(req.user._id);
+    
+    user.quizzesTaken.push({
+      quizId: quiz._id,
+      score: earnedPoints,
+      percentage,
+      completedAt: new Date()
+    });
+
+    // Update streak
+    const today = new Date().setHours(0, 0, 0, 0);
+    const lastQuizDate = user.quizzesTaken.length > 1 
+      ? new Date(user.quizzesTaken[user.quizzesTaken.length - 2].completedAt).setHours(0, 0, 0, 0)
+      : null;
+
+    if (lastQuizDate) {
+      const daysDiff = Math.floor((today - lastQuizDate) / (1000 * 60 * 60 * 24));
+      if (daysDiff === 1) {
+        user.streak += 1;
+        if (user.streak > user.longestStreak) {
+          user.longestStreak = user.streak;
+        }
+      } else if (daysDiff > 1) {
+        user.streak = 1;
+      }
+    } else {
+      user.streak = 1;
+      user.longestStreak = 1;
+    }
+
+    // Award badges
+    if (user.quizzesTaken.length === 1 && !user.badges.includes('First Quiz')) {
+      user.badges.push('First Quiz');
+    }
+    if (user.quizzesTaken.length === 10 && !user.badges.includes('Quiz Master')) {
+      user.badges.push('Quiz Master');
+    }
+    if (percentage === 100 && !user.badges.includes('Perfect Score')) {
+      user.badges.push('Perfect Score');
+    }
+    if (user.streak === 7 && !user.badges.includes('Week Warrior')) {
+      user.badges.push('Week Warrior');
+    }
+
+    await user.save();
+
+    // Update quiz stats
+    await quiz.updateStats(percentage, timeSpent);
+
+    res.json({
+      success: true,
+      message: passed ? 'Congratulations! You passed!' : 'Keep practicing!',
+      data: {
+        quizHistory,
+        score: earnedPoints,
+        totalPoints,
+        percentage,
+        correctAnswers,
+        totalQuestions: quiz.questions.length,
+        passed,
+        passingScore: quiz.passingScore,
+        timeSpent,
+        detailedAnswers,
+        newBadges: user.badges.slice(-1),
+        currentStreak: user.streak
+      }
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Submit quiz error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
   }
 });
 
 // @route   GET /api/user/history
-// @desc    Get quiz history for logged in user
+// @desc    Get user's quiz history
 // @access  Private
-router.get('/history', protect, async (req, res) => {
+router.get('/history', async (req, res) => {
   try {
-    const history = await QuizHistory.find({ user: req.user._id })
+    const history = await QuizHistory.find({ userId: req.user._id })
+      .populate('quizId', 'title category difficulty')
       .sort({ completedAt: -1 });
-    res.json(history);
+
+    res.json({
+      success: true,
+      count: history.length,
+      data: history
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Get history error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
   }
 });
 
 // @route   GET /api/user/history/:id
 // @desc    Get detailed quiz history
 // @access  Private
-router.get('/history/:id', protect, async (req, res) => {
+router.get('/history/:id', async (req, res) => {
   try {
     const history = await QuizHistory.findOne({
       _id: req.params.id,
-      user: req.user._id
-    });
+      userId: req.user._id
+    }).populate('quizId', 'title category difficulty passingScore');
 
     if (!history) {
-      return res.status(404).json({ message: 'History not found' });
+      return res.status(404).json({
+        success: false,
+        message: 'Quiz history not found'
+      });
     }
 
-    res.json(history);
+    res.json({
+      success: true,
+      data: history
+    });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Get history detail error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// @route   GET /api/user/leaderboard
+// @desc    Get leaderboard
+// @access  Private
+router.get('/leaderboard', async (req, res) => {
+  try {
+    const users = await User.find({ isActive: true })
+      .select('name email')
+      .lean();
+
+    const leaderboard = users.map(user => {
+      const stats = User.schema.methods.getStats.call({
+        quizzesTaken: user.quizzesTaken || []
+      });
+      
+      return {
+        userId: user._id,
+        name: user.name,
+        email: user.email,
+        totalQuizzes: stats.totalQuizzes,
+        averageScore: stats.averagePercentage,
+        totalPoints: stats.totalCorrect
+      };
+    }).sort((a, b) => b.averageScore - a.averageScore);
+
+    res.json({
+      success: true,
+      data: leaderboard.slice(0, 50) // Top 50
+    });
+  } catch (error) {
+    console.error('Get leaderboard error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// @route   GET /api/user/profile
+// @desc    Get user profile with stats
+// @access  Private
+router.get('/profile', async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select('-password');
+    const stats = user.getStats();
+
+    res.json({
+      success: true,
+      data: {
+        ...user.toObject(),
+        stats
+      }
+    });
+  } catch (error) {
+    console.error('Get profile error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
   }
 });
 

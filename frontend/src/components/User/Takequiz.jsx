@@ -1,237 +1,252 @@
-import { useState, useEffect } from 'react';
-import { getAvailableQuizzes, getQuizQuestions, submitQuiz } from '../../services/api';
+// frontend/src/components/User/TakeQuiz.jsx
+import React, { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { userAPI } from '../../services/api';
 
 const TakeQuiz = () => {
-  const [quizzes, setQuizzes] = useState([]);
-  const [selectedQuiz, setSelectedQuiz] = useState(null);
-  const [questions, setQuestions] = useState([]);
+  const { id } = useParams();
+  const navigate = useNavigate();
+  
+  const [quiz, setQuiz] = useState(null);
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [answers, setAnswers] = useState([]);
-  const [result, setResult] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [timeLeft, setTimeLeft] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [startTime] = useState(Date.now());
 
   useEffect(() => {
-    fetchQuizzes();
-  }, []);
+    fetchQuiz();
+  }, [id]);
 
-  const fetchQuizzes = async () => {
-    try {
-      const { data } = await getAvailableQuizzes();
-      setQuizzes(data);
-    } catch (error) {
-      console.error('Failed to fetch quizzes');
+  useEffect(() => {
+    if (timeLeft > 0) {
+      const timer = setTimeout(() => setTimeLeft(timeLeft - 1), 1000);
+      return () => clearTimeout(timer);
+    } else if (timeLeft === 0 && quiz) {
+      handleSubmit();
     }
-  };
+  }, [timeLeft]);
 
-  const startQuiz = async (quizName) => {
+  const fetchQuiz = async () => {
     try {
-      setLoading(true);
-      const { data } = await getQuizQuestions(quizName);
-      setQuestions(data);
-      setSelectedQuiz(quizName);
-      setCurrentQuestion(0);
-      setAnswers([]);
-      setResult(null);
+      const response = await userAPI.getQuiz(id);
+      const quizData = response.data.data;
+      setQuiz(quizData);
+      setTimeLeft(quizData.timeLimit * 60);
+      setAnswers(new Array(quizData.questions.length).fill(null));
     } catch (error) {
-      console.error('Failed to fetch questions');
+      console.error('Error fetching quiz:', error);
+      alert('Error loading quiz');
+      navigate('/user/dashboard');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAnswer = (answer) => {
+  const handleAnswerSelect = (answer) => {
     const newAnswers = [...answers];
-    newAnswers[currentQuestion] = {
-      questionId: questions[currentQuestion]._id,
-      selectedAnswer: answer
-    };
+    newAnswers[currentQuestion] = answer;
     setAnswers(newAnswers);
   };
 
-  const nextQuestion = () => {
-    if (currentQuestion < questions.length - 1) {
+  const handleNext = () => {
+    if (currentQuestion < quiz.questions.length - 1) {
       setCurrentQuestion(currentQuestion + 1);
     }
   };
 
-  const previousQuestion = () => {
+  const handlePrevious = () => {
     if (currentQuestion > 0) {
       setCurrentQuestion(currentQuestion - 1);
     }
   };
 
-  const submitAnswers = async () => {
+  const handleSubmit = async () => {
+    if (!confirm('Are you sure you want to submit? You cannot change your answers after submission.')) {
+      return;
+    }
+
+    setSubmitting(true);
+    const timeSpent = Math.floor((Date.now() - startTime) / 1000);
+
     try {
-      setLoading(true);
-      const { data } = await submitQuiz({
-        questionnaireName: selectedQuiz,
-        answers
+      const response = await userAPI.submitQuiz(id, {
+        answers,
+        timeSpent
       });
-      setResult(data);
+
+      // Navigate to results page
+      navigate('/user/quiz-result', { 
+        state: { result: response.data.data }
+      });
     } catch (error) {
-      console.error('Failed to submit quiz');
-    } finally {
-      setLoading(false);
+      console.error('Error submitting quiz:', error);
+      alert('Error submitting quiz. Please try again.');
+      setSubmitting(false);
     }
   };
 
-  const resetQuiz = () => {
-    setSelectedQuiz(null);
-    setQuestions([]);
-    setCurrentQuestion(0);
-    setAnswers([]);
-    setResult(null);
-    fetchQuizzes();
+  const formatTime = (seconds) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  if (result) {
+  if (loading) {
     return (
-      <div style={{ maxWidth: '800px', margin: '0 auto' }}>
-        <div style={{ background: 'white', padding: '40px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)', textAlign: 'center' }}>
-          <div style={{ fontSize: '60px', marginBottom: '20px' }}>🎉</div>
-          <h2 style={{ color: '#333', marginBottom: '20px' }}>Quiz Completed!</h2>
-          
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '20px', marginBottom: '30px' }}>
-            <div style={{ background: '#e3f2fd', padding: '20px', borderRadius: '10px' }}>
-              <div style={{ fontSize: '32px', fontWeight: 'bold', color: '#1976d2' }}>{result.correctAnswers}/{result.totalQuestions}</div>
-              <div style={{ color: '#555', marginTop: '5px' }}>Correct Answers</div>
-            </div>
-            <div style={{ background: '#fff3cd', padding: '20px', borderRadius: '10px' }}>
-              <div style={{ fontSize: '32px', fontWeight: 'bold', color: '#856404' }}>{result.earnedPoints}/{result.totalPoints}</div>
-              <div style={{ color: '#555', marginTop: '5px' }}>Points Earned</div>
-            </div>
-            <div style={{ background: '#d4edda', padding: '20px', borderRadius: '10px' }}>
-              <div style={{ fontSize: '32px', fontWeight: 'bold', color: '#155724' }}>{result.percentage}%</div>
-              <div style={{ color: '#555', marginTop: '5px' }}>Score</div>
-            </div>
-          </div>
-
-          <div style={{ textAlign: 'left', marginBottom: '30px' }}>
-            <h3 style={{ color: '#333', marginBottom: '15px' }}>Review Your Answers:</h3>
-            {result.answers.map((ans, idx) => (
-              <div key={idx} style={{ background: ans.isCorrect ? '#d4edda' : '#f8d7da', padding: '15px', borderRadius: '8px', marginBottom: '10px', border: `2px solid ${ans.isCorrect ? '#c3e6cb' : '#f5c6cb'}` }}>
-                <div style={{ fontWeight: '600', marginBottom: '8px', color: '#333' }}>Q{idx + 1}: {ans.question}</div>
-                <div style={{ marginBottom: '5px' }}>
-                  <strong>Your answer:</strong> <span style={{ color: ans.isCorrect ? '#155724' : '#721c24' }}>{ans.selectedAnswer}</span>
-                </div>
-                {!ans.isCorrect && (
-                  <div><strong>Correct answer:</strong> <span style={{ color: '#155724' }}>{ans.correctAnswer}</span></div>
-                )}
-                <div style={{ marginTop: '5px', fontSize: '14px', fontWeight: '600' }}>
-                  Points: {ans.points}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <button
-            onClick={resetQuiz}
-            style={{ background: '#667eea', color: 'white', border: 'none', padding: '12px 30px', borderRadius: '5px', cursor: 'pointer', fontWeight: '600', fontSize: '16px' }}
-          >
-            Back to Quizzes
-          </button>
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-16 w-16 border-b-4 border-blue-600 mx-auto"></div>
+          <p className="mt-4 text-gray-600 font-medium">Loading quiz...</p>
         </div>
       </div>
     );
   }
 
-  if (selectedQuiz && questions.length > 0) {
-    const question = questions[currentQuestion];
-    const progress = ((currentQuestion + 1) / questions.length) * 100;
+  if (!quiz) return null;
 
-    return (
-      <div style={{ maxWidth: '800px', margin: '0 auto' }}>
-        <div style={{ background: 'white', padding: '30px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
-          <div style={{ marginBottom: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-              <span style={{ color: '#666' }}>Question {currentQuestion + 1} of {questions.length}</span>
-              <span style={{ color: '#667eea', fontWeight: '600' }}>{question.points} points</span>
-            </div>
-            <div style={{ height: '8px', background: '#e0e0e0', borderRadius: '4px', overflow: 'hidden' }}>
-              <div style={{ height: '100%', background: '#667eea', width: `${progress}%`, transition: 'width 0.3s' }} />
-            </div>
-          </div>
-
-          <h3 style={{ color: '#333', marginBottom: '25px', fontSize: '20px' }}>{question.question}</h3>
-
-          <div style={{ display: 'grid', gap: '12px', marginBottom: '30px' }}>
-            {question.answerOptions.map((option, idx) => (
-              <button
-                key={idx}
-                onClick={() => handleAnswer(option)}
-                style={{ padding: '15px 20px', border: `2px solid ${answers[currentQuestion]?.selectedAnswer === option ? '#667eea' : '#e0e0e0'}`, background: answers[currentQuestion]?.selectedAnswer === option ? '#f0f4ff' : 'white', borderRadius: '8px', cursor: 'pointer', textAlign: 'left', fontSize: '16px', color: '#333', transition: 'all 0.2s' }}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <button
-              onClick={previousQuestion}
-              disabled={currentQuestion === 0}
-              style={{ padding: '12px 24px', background: currentQuestion === 0 ? '#e0e0e0' : 'white', color: currentQuestion === 0 ? '#999' : '#667eea', border: '2px solid #667eea', borderRadius: '5px', cursor: currentQuestion === 0 ? 'not-allowed' : 'pointer', fontWeight: '600' }}
-            >
-              Previous
-            </button>
-
-            {currentQuestion === questions.length - 1 ? (
-              <button
-                onClick={submitAnswers}
-                disabled={answers.length !== questions.length || loading}
-                style={{ padding: '12px 24px', background: answers.length !== questions.length ? '#e0e0e0' : '#667eea', color: 'white', border: 'none', borderRadius: '5px', cursor: answers.length !== questions.length ? 'not-allowed' : 'pointer', fontWeight: '600' }}
-              >
-                {loading ? 'Submitting...' : 'Submit Quiz'}
-              </button>
-            ) : (
-              <button
-                onClick={nextQuestion}
-                style={{ padding: '12px 24px', background: '#667eea', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer', fontWeight: '600' }}
-              >
-                Next
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const question = quiz.questions[currentQuestion];
+  const progress = ((currentQuestion + 1) / quiz.questions.length) * 100;
+  const answeredCount = answers.filter(a => a !== null).length;
 
   return (
-    <div>
-      <h2 style={{ marginBottom: '30px', color: '#333' }}>Available Quizzes</h2>
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: '40px' }}>Loading...</div>
-      ) : quizzes.length === 0 ? (
-        <div style={{ background: 'white', padding: '40px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)', textAlign: 'center', color: '#999' }}>
-          No quizzes available at the moment
-        </div>
-      ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '20px' }}>
-          {quizzes.map((quiz, idx) => (
-            <div key={idx} style={{ background: 'white', padding: '25px', borderRadius: '10px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)', transition: 'transform 0.2s' }}>
-              <h3 style={{ color: '#333', marginBottom: '15px' }}>{quiz.name}</h3>
-              <div style={{ marginBottom: '15px' }}>
-                <div style={{ color: '#666', marginBottom: '8px' }}>
-                  <strong>Category:</strong> {quiz.category}
-                </div>
-                <div style={{ color: '#666', marginBottom: '8px' }}>
-                  <strong>Questions:</strong> {quiz.questionCount}
-                </div>
-                <div style={{ color: '#667eea', fontWeight: '600' }}>
-                  <strong>Total Points:</strong> {quiz.totalPoints}
-                </div>
-              </div>
-              <button
-                onClick={() => startQuiz(quiz.name)}
-                style={{ width: '100%', padding: '12px', background: '#667eea', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer', fontWeight: '600' }}
-              >
-                Start Quiz
-              </button>
+    <div className="min-h-screen bg-gray-50 py-8 px-4">
+      <div className="max-w-4xl mx-auto">
+        {/* Header */}
+        <div className="bg-white rounded-xl shadow-sm p-6 mb-6">
+          <div className="flex justify-between items-center mb-4">
+            <div>
+              <h1 className="text-2xl font-bold text-gray-800">{quiz.title}</h1>
+              <p className="text-sm text-gray-600">{quiz.category} • {quiz.difficulty}</p>
             </div>
-          ))}
+            <div className={`text-2xl font-bold px-4 py-2 rounded-lg ${
+              timeLeft < 60 ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
+            }`}>
+              ⏱️ {formatTime(timeLeft)}
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="relative">
+            <div className="flex justify-between text-sm text-gray-600 mb-2">
+              <span>Question {currentQuestion + 1} of {quiz.questions.length}</span>
+              <span>{answeredCount} / {quiz.questions.length} answered</span>
+            </div>
+            <div className="w-full bg-gray-200 rounded-full h-3">
+              <div
+                className="bg-blue-600 h-3 rounded-full transition-all duration-300"
+                style={{ width: `${progress}%` }}
+              ></div>
+            </div>
+          </div>
         </div>
-      )}
+
+        {/* Question Card */}
+        <div className="bg-white rounded-xl shadow-sm p-8 mb-6">
+          <div className="flex items-start justify-between mb-6">
+            <h2 className="text-xl font-semibold text-gray-800 flex-1">
+              {currentQuestion + 1}. {question.question}
+            </h2>
+            <span className="ml-4 px-3 py-1 bg-purple-100 text-purple-700 rounded-full text-sm font-medium">
+              {question.points} {question.points === 1 ? 'point' : 'points'}
+            </span>
+          </div>
+
+          {question.imageUrl && (
+            <img
+              src={question.imageUrl}
+              alt="Question"
+              className="w-full max-h-64 object-contain rounded-lg mb-6"
+            />
+          )}
+
+          {/* Options */}
+          <div className="space-y-3">
+            {question.options.map((option, index) => (
+              <button
+                key={index}
+                onClick={() => handleAnswerSelect(index)}
+                className={`w-full text-left p-4 rounded-lg border-2 transition-all ${
+                  answers[currentQuestion] === index
+                    ? 'border-blue-600 bg-blue-50'
+                    : 'border-gray-200 hover:border-blue-300 hover:bg-gray-50'
+                }`}
+              >
+                <div className="flex items-center">
+                  <div className={`w-6 h-6 rounded-full border-2 mr-3 flex items-center justify-center ${
+                    answers[currentQuestion] === index
+                      ? 'border-blue-600 bg-blue-600'
+                      : 'border-gray-300'
+                  }`}>
+                    {answers[currentQuestion] === index && (
+                      <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                        <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                      </svg>
+                    )}
+                  </div>
+                  <span className="text-gray-800">{option}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Navigation */}
+        <div className="flex justify-between items-center">
+          <button
+            onClick={handlePrevious}
+            disabled={currentQuestion === 0}
+            className="px-6 py-3 bg-gray-200 text-gray-800 rounded-lg font-medium hover:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed transition"
+          >
+            ← Previous
+          </button>
+
+          <div className="flex gap-2">
+            {quiz.questions.map((_, index) => (
+              <button
+                key={index}
+                onClick={() => setCurrentQuestion(index)}
+                className={`w-10 h-10 rounded-lg font-medium transition ${
+                  index === currentQuestion
+                    ? 'bg-blue-600 text-white'
+                    : answers[index] !== null
+                    ? 'bg-green-100 text-green-700'
+                    : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                }`}
+              >
+                {index + 1}
+              </button>
+            ))}
+          </div>
+
+          {currentQuestion === quiz.questions.length - 1 ? (
+            <button
+              onClick={handleSubmit}
+              disabled={submitting || answeredCount < quiz.questions.length}
+              className="px-6 py-3 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+            >
+              {submitting ? 'Submitting...' : 'Submit Quiz'}
+            </button>
+          ) : (
+            <button
+              onClick={handleNext}
+              className="px-6 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition"
+            >
+              Next →
+            </button>
+          )}
+        </div>
+
+        {/* Warning for unanswered questions */}
+        {answeredCount < quiz.questions.length && (
+          <div className="mt-4 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+            <p className="text-yellow-800 text-center">
+              ⚠️ You have {quiz.questions.length - answeredCount} unanswered question(s)
+            </p>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
