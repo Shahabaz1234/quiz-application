@@ -18,24 +18,23 @@ const Login = () => {
   const { login, register, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
-  // Redirect when user is logged in - ONLY if not on role selection
+  // Redirect when user is logged in - ONLY if not showing success message
   useEffect(() => {
-    if (user && !authLoading && !showRoleSelection) {
-      console.log('✅ Login.jsx: User detected, redirecting...', user);
+    // IMPORTANT: Only redirect if user exists AND we're not showing success message
+    if (user && !authLoading && !successMessage) {
+      console.log('✅ Redirecting logged-in user...');
       
       const timer = setTimeout(() => {
         if (user.role === 'admin') {
-          console.log('✅ Login.jsx: Redirecting to admin dashboard');
           window.location.href = '/admin/dashboard';
         } else {
-          console.log('✅ Login.jsx: Redirecting to user dashboard');
           window.location.href = '/user/dashboard';
         }
       }, 200);
 
       return () => clearTimeout(timer);
     }
-  }, [user, authLoading, showRoleSelection]);
+  }, [user, authLoading, successMessage]);
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -49,7 +48,7 @@ const Login = () => {
     setSuccessMessage('');
 
     if (isLogin) {
-      // LOGIN: Check user role from database first
+      // LOGIN LOGIC
       setLoading(true);
       try {
         // Make API call to check user role
@@ -62,44 +61,75 @@ const Login = () => {
         const data = await response.json();
         
         if (data.success && data.role === 'admin') {
-          // User is admin - show role selection
+          // User is admin - show role selection (MASTER ADMIN LOGIC - NO CHANGE)
           console.log('User is admin, showing role selection');
           setShowRoleSelection(true);
           setLoading(false);
+        } else if (data.success && data.role === 'user') {
+          // Regular user exists - try to login
+          console.log('Regular user found, attempting login');
+          try {
+            await login(formData.email, formData.password, 'user');
+            // useEffect will handle redirect
+          } catch (loginErr) {
+            console.error('Login failed:', loginErr);
+            setError('❌ Invalid email or password. Please try again.');
+            setLoading(false);
+          }
         } else {
-          // Regular user - auto login
-          console.log('Regular user, auto-login as user');
-          await login(formData.email, formData.password, 'user');
-          // useEffect will handle redirect
+          // User not found - NEW ERROR MESSAGE
+          console.log('User not found');
+          setError('❌ Account not found! Please register first, then sign in.');
+          setLoading(false);
         }
       } catch (err) {
         console.error('Role check error:', err);
-        setError('Error checking user role. Please try again.');
+        setError('❌ Account not found! Please register first, then sign in.');
         setLoading(false);
       }
       return;
     }
 
-    // REGISTER logic
+    // REGISTER LOGIC - DON'T AUTO-LOGIN
     if (!formData.name.trim()) {
-      setError('Name is required');
+      setError('❌ Name is required');
       return;
     }
 
     if (formData.password.length < 6) {
-      setError('Password must be at least 6 characters');
+      setError('❌ Password must be at least 6 characters');
       return;
     }
 
     setLoading(true);
     try {
-      await register(formData.name, formData.email, formData.password);
-      setSuccessMessage('✅ Account created successfully! Please login to continue.');
-      setFormData({ name: '', email: '', password: '' });
-      setIsLogin(true);
+      // Register but DON'T login automatically
+      const response = await fetch('http://localhost:5000/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: formData.name,
+          email: formData.email,
+          password: formData.password
+        })
+      });
+
+      const data = await response.json();
+
+      if (data.success) {
+        // Show success message WITHOUT logging in
+        setSuccessMessage('🎉 Thank you! Your account has been created successfully! Now you can login and enjoy the quizzes.');
+        setFormData({ name: '', email: '', password: '' });
+        setIsLogin(true); // Switch to login form
+        setLoading(false);
+      } else {
+        setError(data.message || '❌ Registration failed. Please try again.');
+        setLoading(false);
+      }
+      
     } catch (err) {
-      setError(err.response?.data?.message || 'Registration failed. Please try again.');
-    } finally {
+      console.error('Registration error:', err);
+      setError(err.response?.data?.message || '❌ Registration failed. Please try again.');
       setLoading(false);
     }
   };
@@ -140,7 +170,7 @@ const Login = () => {
   };
 
   // If already logged in, show loading
-  if (user && !authLoading && !showRoleSelection) {
+  if (user && !authLoading && !successMessage) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{
         background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)'
@@ -153,7 +183,7 @@ const Login = () => {
     );
   }
 
-  // Role Selection Screen
+  // Role Selection Screen (MASTER ADMIN - NO CHANGE)
   if (showRoleSelection) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4" style={{
@@ -279,8 +309,17 @@ const Login = () => {
         </div>
 
         {successMessage && (
-          <div className="mb-6 p-4 bg-green-50 border-l-4 border-green-500 rounded-lg">
-            <p className="text-green-700 text-sm font-medium">{successMessage}</p>
+          <div className="mb-6 p-6 bg-gradient-to-r from-green-50 to-emerald-50 border-2 border-green-500 rounded-xl shadow-lg">
+            <div className="flex items-start space-x-3">
+              <div className="flex-shrink-0">
+                <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div className="flex-1">
+                <p className="text-green-800 font-semibold text-lg leading-relaxed">{successMessage}</p>
+              </div>
+            </div>
           </div>
         )}
 

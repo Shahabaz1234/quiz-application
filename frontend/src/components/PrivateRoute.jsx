@@ -6,14 +6,7 @@ import { useAuth } from '../context/AuthContext';
 const PrivateRoute = ({ children, adminOnly = false }) => {
   const { user, loading } = useAuth();
 
-  console.log('🔒 PrivateRoute: Checking auth...', { 
-    user: user ? { _id: user._id, email: user.email, role: user.role } : null, 
-    loading, 
-    adminOnly 
-  });
-
   if (loading) {
-    console.log('🔒 PrivateRoute: Still loading...');
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
@@ -26,17 +19,14 @@ const PrivateRoute = ({ children, adminOnly = false }) => {
 
   // Check if user is logged in
   if (!user) {
-    console.log('🔒 PrivateRoute: ❌ No user found, redirecting to login');
     return <Navigate to="/" replace />;
   }
 
   // Check if admin-only route
   if (adminOnly && user.role !== 'admin') {
-    console.log('🔒 PrivateRoute: ❌ User not admin, redirecting to user dashboard');
     return <Navigate to="/user/dashboard" replace />;
   }
 
-  console.log('🔒 PrivateRoute: ✅ Access granted!');
   return children;
 };
 
